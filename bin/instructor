@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# instructor — course distribution and management tools
+
+set -euo pipefail
+
+die()  { echo "error: $*" >&2; exit 1; }
+info() { echo "  → $*"; }
+warn() { echo "  ⚠  $*" >&2; }
+
+cmd_release() {
+  local version="${1:-}"
+  [[ -z "$version" ]] && die "Usage: instructor release <version> [--title <title>] [--notes <notes>] [--draft]"
+  shift || true
+
+  local opt_title="" opt_notes="" opt_draft=false
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --title)  shift; opt_title="${1:?--title requires a value}"; shift ;;
+      --notes)  shift; opt_notes="${1:?--notes requires a value}"; shift ;;
+      --draft)  opt_draft=true; shift ;;
+      *) die "Unknown option: $1" ;;
+    esac
+  done
+
+  # Normalize: ensure version starts with v
+  [[ "$version" == v* ]] || version="v${version}"
+
+  # Must be in a git repo
+  git rev-parse --git-dir >/dev/null 2>&1 || die "Not in a git repository."
+
+  # gh must be present and authenticated
+  command -v gh >/dev/null 2>&1 || die "'gh' CLI is not installed."
+  gh auth status >/dev/null 2>&1 || die "Not authenticated with GitHub. Run 'gh auth login' first."
+
+  # Warn if there are uncommitted changes (they won't be in the zip)
+  if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
+    warn "You have uncommitted changes. The release zip reflects the last commit, not your working tree."
+    read -r -p "  Continue anyway? [y/N] " confirm
+    [[ "$confirm" =~ ^[Yy]$ ]] || { info "Aborted."; exit 0; }
+  fi
+
+  # Prevent duplicate tags
+  git tag --list | grep -qx "$version" && die "Tag '${version}' already exists. Choose a different version or delete the tag first."
+
+  # Derive defaults from the repo
+  local repo_root
+  repo_root=$(git rev-parse --show-toplevel)
+  local repo_name
+  repo_name=$(basename "$repo_root")
+
+  [[ -z "$opt_title" ]] && opt_title="${repo_name} ${version}"
+  [[ -z "$opt_notes" ]] && opt_notes="Distribution release ${version}."
+
+  local zip_name="${repo_name}-${version}.zip"
+  local zip_path="/tmp/${zip_name}"
+
+  echo ""
+  info "Building distribution zip from HEAD..."
+  git -C "$repo_root" archive HEAD --format=zip -o "$zip_path"
+  info "Created: ${zip_name} ($(du -sh "$zip_path" | cut -f1))"
+
+  echo ""
+  info "Creating GitHub release ${version}..."
+  local -a gh_flags=("$version" "$zip_path" --title "$opt_title" --notes "$opt_notes")
+  $opt_draft && gh_flags+=(--draft)
+  gh release create "${gh_flags[@]}"
+
+  rm -f "$zip_path"
+
+  echo ""
+  info "Release ${version} published!"
+  local release_url
+  release_url=$(gh release view "$version" --json url --jq .url 2>/dev/null || echo "")
+  [[ -n "$release_url" ]] && info "URL: ${release_url}"
+  echo ""
+  echo "  Students can download the zip from the Releases page or from the URL above."
+  echo ""
+}
+
+cmd_help() {
+  cat << 'HELPEOF'
+
+  instructor — course distribution and management tools
+
+  SUBCOMMANDS
+
+    release <version> [options]
+        Build a distribution zip from the current git HEAD and publish
+        it as a GitHub Release with the zip attached as a release asset.
+
+        Files excluded from the zip are controlled by export-ignore
+        entries in .gitattributes (CLAUDE.md, NOTES.md, .gitignore, etc.)
+
+        version            Tag name — e.g. v1.0, v1.1.0, v2026-01-15
+        --title <title>    Release title  (default: "<repo> <version>")
+        --notes <notes>    Release notes  (default: "Distribution release <version>.")
+        --draft            Create as a draft — not visible to students until you publish it
+
+    help
+        Show this help text.
+
+  EXAMPLES
+
+    instructor release v1.0
+    instructor release v1.1 --notes "Fixed postgres config, added redis service"
+    instructor release v2026-01-15 --title "Spring 2026 — Week 1 Starter"
+    instructor release v2.0 --draft
+
+HELPEOF
+}
+
+main() {
+  local cmd="${1:-help}"
+  shift || true
+  case "$cmd" in
+    release)        cmd_release "$@" ;;
+    help|--help|-h) cmd_help ;;
+    *) die "Unknown command '${cmd}'. Run 'instructor help' for usage." ;;
+  esac
+}
+
+main "$@"

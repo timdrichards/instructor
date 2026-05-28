@@ -1,0 +1,9 @@
+{
+  "name": "instructor",
+  "version": "1.0.0",
+  "description": "Course distribution and management tools",
+  "author": "Tim Richards",
+  "repository": "",
+  "dependencies": [],
+  "env": {}
+}
